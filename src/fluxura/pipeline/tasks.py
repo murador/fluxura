@@ -1,5 +1,9 @@
 """Task Celery che compongono la pipeline end-to-end di fatturazione."""
 
+import logging
+from pathlib import Path
+from typing import Callable, TypeVar
+
 from celery import chain
 
 from fluxura.celery_app import celery_app
@@ -9,8 +13,63 @@ from fluxura.ingestion.sources import JsonInvoiceSource, PostgresInvoiceSource
 from fluxura.services.calculation import calculate_totals
 from fluxura.services.extraction import extract_invoice
 from fluxura.services.pec_sender import send_via_pec
-from fluxura.services.verification import request_manual_approval, validate_xml
+from fluxura.services.verification import XmlValidationError, request_manual_approval, validate_xml
 from fluxura.services.xml_generation import generate_fatturapa_xml
+
+logger = logging.getLogger(__name__)
+T = TypeVar("T")
+
+
+def _run_phase(invoice_id: int | None, operation: Callable[[], T]) -> T:
+    """Registra gli errori di fase senza mascherare né l'errore originale né quello DB."""
+    try:
+        return operation()
+    except Exception as phase_error:
+        if _contains_validation_failure(phase_error):
+            raise
+        if invoice_id is None:
+            logger.exception("Impossibile associare l'errore di pipeline a una fattura")
+            raise
+        try:
+            InvoiceRepository().set_status(
+                invoice_id,
+                InvoiceStatus.ERRORE,
+                error=f"{type(phase_error).__name__}: {phase_error}",
+            )
+        except Exception as persistence_error:
+            logger.exception("Impossibile persistere lo stato di errore della fattura %s", invoice_id)
+            # Un gruppo esplicito conserva entrambe le cause invece di presentare un errore
+            # applicativo come se la registrazione diagnostica fosse riuscita.
+            raise ExceptionGroup(
+                f"Fase fallita e stato di errore non persistito per fattura {invoice_id}",
+                [phase_error, persistence_error],
+            )
+        raise
+
+
+def _invoice_id(value: object) -> int | None:
+    """Accetta solo identificativi interi positivi prima di usarli per la diagnostica."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        invoice_id = value
+    elif isinstance(value, str) and value.isdecimal():
+        # I payload REST sono già normalizzati da Pydantic; la stringa resta utile
+        # per messaggi Celery serializzati da integrazioni esterne.
+        invoice_id = int(value)
+    else:
+        return None
+    return invoice_id if invoice_id > 0 else None
+
+
+def _contains_validation_failure(error: Exception) -> bool:
+    if isinstance(error, XmlValidationError):
+        return True
+    return isinstance(error, ExceptionGroup) and any(
+        _contains_validation_failure(child)
+        for child in error.exceptions
+        if isinstance(child, Exception)
+    )
 
 
 @celery_app.task(name="fluxura.extract")
@@ -26,7 +85,7 @@ def extraction_task(invoice_id: int) -> dict:
     flussi usano invece ``ingest_db_task`` o ``ingest_json_task``, così la
     sorgente (Postgres o REST/JSON) è esplicita già all'avvio della catena.
     """
-    return extract_invoice(invoice_id).to_dict()
+    return _run_phase(invoice_id, lambda: extract_invoice(invoice_id).to_dict())
 
 
 @celery_app.task(name="fluxura.calculate")
@@ -41,8 +100,11 @@ def calculation_task(payload_data: dict) -> dict:
     Il risultato resta un dizionario serializzabile, che diventa l'input del
     task di generazione XML.
     """
-    payload = InvoicePayload.from_dict(payload_data)
-    return calculate_totals(payload)
+    invoice_id = _invoice_id(payload_data.get("invoice_id"))
+    return _run_phase(
+        invoice_id,
+        lambda: calculate_totals(InvoicePayload.from_dict(payload_data)),
+    )
 
 
 @celery_app.task(name="fluxura.generate_xml")
@@ -55,7 +117,8 @@ def generation_task(data: dict) -> str:
     sono necessariamente serializzabili dal serializer configurato per
     Celery.
     """
-    xml_path = generate_fatturapa_xml(data)
+    invoice_id = _invoice_id(data.get("payload", {}).get("invoice_id"))
+    xml_path = _run_phase(invoice_id, lambda: generate_fatturapa_xml(data))
     return str(xml_path)
 
 
@@ -74,24 +137,33 @@ def verification_task(xml_path: str) -> str:
     ``True``. In caso contrario il task solleva ``ValueError``: la catena
     Celery si interrompe e ``pec_sending_task`` non viene eseguito.
     """
-    path = __import__("pathlib").Path(xml_path)
-    if validate_xml(path) and request_manual_approval(path):
-        return xml_path
-    raise ValueError("Verifica non superata")
+    path = Path(xml_path)
+    invoice_id = _invoice_id(path.stem.split("_")[-1] if "_" in path.stem else None)
+
+    def verify() -> str:
+        if validate_xml(path) and request_manual_approval(path):
+            return xml_path
+        raise ValueError("Verifica non superata")
+
+    return _run_phase(invoice_id, verify)
 
 
 @celery_app.task(name="fluxura.send_pec")
 def pec_sending_task(xml_path: str) -> str:
-    """Invia il documento approvato tramite il canale PEC.
+    """Esegue il punto d'integrazione PEC sul documento già verificato.
 
     Il task riceve il percorso già verificato, lo converte in ``Path`` e
-    delega l'invio a ``send_via_pec``. Se il servizio termina correttamente,
-    ripropaga il percorso originale come risultato Celery; questo conserva
-    un riferimento semplice al documento per audit o task successivi.
+    delega l'operazione a ``send_via_pec``. Lo stub corrente controlla solo la
+    presenza del file, perciò non registra lo stato ``INVIATA``.
     """
-    path = __import__("pathlib").Path(xml_path)
-    send_via_pec(path)
-    return xml_path
+    path = Path(xml_path)
+    invoice_id = _invoice_id(path.stem.split("_")[-1] if "_" in path.stem else None)
+
+    def send() -> str:
+        send_via_pec(path)
+        return xml_path
+
+    return _run_phase(invoice_id, send)
 
 
 @celery_app.task(name="fluxura.ingest_db")
@@ -107,9 +179,12 @@ def ingest_db_task(invoice_id: int) -> dict:
     Se la fattura non esiste o non contiene righe, la sorgente solleva
     ``InvoiceNotFound`` e il task fallisce senza produrre un payload parziale.
     """
-    payload = PostgresInvoiceSource().load(invoice_id)
-    InvoiceRepository().set_status(invoice_id, InvoiceStatus.ESTRATTA)
-    return payload.to_dict()
+    def ingest() -> dict:
+        payload = PostgresInvoiceSource().load(invoice_id)
+        InvoiceRepository().set_status(invoice_id, InvoiceStatus.ESTRATTA)
+        return payload.to_dict()
+
+    return _run_phase(invoice_id, ingest)
 
 
 @celery_app.task(name="fluxura.ingest_json")
@@ -124,9 +199,14 @@ def ingest_json_task(message: dict) -> dict:
     Dopo la validazione riuscita, lo stato della fattura viene marcato come
     ``ESTRATTA`` e il payload viene serializzato per Celery.
     """
-    payload = JsonInvoiceSource().load(message)
-    InvoiceRepository().set_status(payload.invoice_id, InvoiceStatus.ESTRATTA)
-    return payload.to_dict()
+    raw_invoice_id = _invoice_id(message.get("invoice_id"))
+
+    def ingest() -> dict:
+        payload = JsonInvoiceSource().load(message)
+        InvoiceRepository().set_status(payload.invoice_id, InvoiceStatus.ESTRATTA)
+        return payload.to_dict()
+
+    return _run_phase(raw_invoice_id, ingest)
 
 
 def dispatch_invoice_pipeline(invoice_id: int | None = None, payload: dict | None = None):

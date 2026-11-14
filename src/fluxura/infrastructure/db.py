@@ -8,5 +8,5 @@ from fluxura.config import settings
 # Engine condiviso con ``pool_pre_ping`` per verificare connessioni stale.
 engine = create_engine(settings.database_url, pool_pre_ping=True)
 
-# Factory di sessioni usata dai repository reali (qui placeholder).
+# La factory viene iniettata nei repository e apre sessioni indipendenti per task/worker.
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)

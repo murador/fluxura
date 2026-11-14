@@ -1,48 +1,27 @@
-"""Servizio di generazione XML FatturaPA (tracciato FPR12, conforme a XSD v1.2.2)."""
+"""Generazione XML FatturaPA dai valori economici calcolati e verificabili."""
 
-from collections import defaultdict
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from pathlib import Path
 
 from lxml import etree
 
 from fluxura.config import settings
 from fluxura.domain.models import InvoicePayload, InvoiceStatus
+from fluxura.domain.money import as_decimal, decimal_xml_text, money_text
 from fluxura.infrastructure.repository import InvoiceRepository
 
 repo = InvoiceRepository()
 
-'''
-Namespace e costanti per la generazione dell'XML FatturaPA. 
-La costante NS rappresenta lo spazio dei nomi XML,
- mentre _CENT è utilizzata per la quantizzazione dei valori monetari, ovvero il massimo sfrido di arrotondamento consentito.
-'''
 NS = "http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2"
-_CENT = Decimal("0.01")
 
 
-def _dec(value: float | int | str) -> Decimal:
-    return Decimal(str(value))
-
-
-'''
-Funzioni di utilità per la gestione dei valori monetari e la creazione di elementi XML.
-'''
-def _money(value: Decimal) -> str:
-    return str(value.quantize(_CENT, rounding=ROUND_HALF_UP))
-
-'''
-Aggiunge un elemento figlio all'elemento XML specificato.
-'''
 def _add(parent: etree._Element, tag: str, text: str | None = None) -> etree._Element:
-    el = etree.SubElement(parent, tag)
+    element = etree.SubElement(parent, tag)
     if text is not None:
-        el.text = text
-    return el
+        element.text = text
+    return element
 
-'''
-Aggiunge le informazioni sulla sede del soggetto.
-'''
+
 def _sede(parent: etree._Element, soggetto: dict) -> None:
     sede = _add(parent, "Sede")
     _add(sede, "Indirizzo", soggetto["indirizzo"])
@@ -53,9 +32,6 @@ def _sede(parent: etree._Element, soggetto: dict) -> None:
     _add(sede, "Nazione", soggetto.get("nazione", "IT"))
 
 
-'''
-Aggiunge le informazioni anagrafiche del soggetto.
-'''
 def _dati_anagrafici(parent: etree._Element, soggetto: dict, regime: str | None = None) -> None:
     dati = _add(parent, "DatiAnagrafici")
     fiscale = _add(dati, "IdFiscaleIVA")
@@ -65,87 +41,75 @@ def _dati_anagrafici(parent: etree._Element, soggetto: dict, regime: str | None 
     if regime:
         _add(dati, "RegimeFiscale", regime)
 
-'''
-Costruisce l'albero XML della fattura elettronica a partire dal payload fornito.
-Restituisce una tupla contenente l'elemento radice dell'XML e il totale del documento.
-'''
-def build_fatturapa_tree(payload: InvoicePayload) -> tuple[etree._Element, Decimal]:
-    """Costruisce l'albero XML e restituisce anche il totale documento."""
-    root = etree.Element(f"{{{NS}}}FatturaElettronica", nsmap={"p": NS}, versione="FPR12")
 
+def build_fatturapa_tree(payload: InvoicePayload, calculation: dict) -> etree._Element:
+    """Costruisce l'XML senza ricalcolare importi già determinati dal servizio fiscale."""
+    calculated_lines = calculation["linee"]
+    vat_summary = calculation["riepilogo_iva"]
+    totals = calculation["totali"]
+    if len(calculated_lines) != len(payload.linee):
+        raise ValueError("Il calcolo deve contenere una riga per ogni riga fattura")
+
+    root = etree.Element(f"{{{NS}}}FatturaElettronica", nsmap={"p": NS}, versione="FPR12")
     header = _add(root, "FatturaElettronicaHeader")
-    trasm = _add(header, "DatiTrasmissione")
-    id_trasm = _add(trasm, "IdTrasmittente")
-    _add(id_trasm, "IdPaese", payload.cedente.get("paese", "IT"))
-    _add(id_trasm, "IdCodice", payload.cedente["piva"])
-    _add(trasm, "ProgressivoInvio", str(payload.invoice_id)[-10:])
-    _add(trasm, "FormatoTrasmissione", "FPR12")
-    _add(trasm, "CodiceDestinatario", payload.destinatario.get("codice_destinatario", "0000000"))
+    trasmissione = _add(header, "DatiTrasmissione")
+    mittente = _add(trasmissione, "IdTrasmittente")
+    _add(mittente, "IdPaese", payload.cedente.get("paese", "IT"))
+    _add(mittente, "IdCodice", payload.cedente["piva"])
+    _add(trasmissione, "ProgressivoInvio", str(payload.invoice_id)[-10:])
+    _add(trasmissione, "FormatoTrasmissione", "FPR12")
+    _add(trasmissione, "CodiceDestinatario", payload.destinatario.get("codice_destinatario", "0000000"))
 
     cedente = _add(header, "CedentePrestatore")
     _dati_anagrafici(cedente, payload.cedente, payload.cedente.get("regime_fiscale", "RF01"))
     _sede(cedente, payload.cedente)
-
     cessionario = _add(header, "CessionarioCommittente")
     _dati_anagrafici(cessionario, payload.destinatario)
     _sede(cessionario, payload.destinatario)
 
     body = _add(root, "FatturaElettronicaBody")
-    beni = etree.Element("DatiBeniServizi")
-    riepilogo: dict[Decimal, Decimal] = defaultdict(Decimal)
-
-    '''
-    Itera sulle linee della fattura e costruisce gli elementi XML corrispondenti.
-    Aggiorna anche il riepilogo degli imponibili per ciascuna aliquota IVA.
-    '''
-    for numero, linea in enumerate(payload.linee, start=1):
-        qta = _dec(linea.quantita)
-        unitario = _dec(linea.prezzo_unitario)
-        sconto = _dec(linea.sconto_percentuale)
-        totale_linea = (unitario * qta * (1 - sconto / 100)).quantize(_CENT, rounding=ROUND_HALF_UP)
-        aliquota = _dec(linea.aliquota_iva).quantize(_CENT)
-        riepilogo[aliquota] += totale_linea
-
-        det = _add(beni, "DettaglioLinee")
-        _add(det, "NumeroLinea", str(numero))
-        _add(det, "Descrizione", linea.descrizione)
-        _add(det, "Quantita", _money(qta))
-        _add(det, "PrezzoUnitario", _money(unitario))
-        if sconto:
-            sc = _add(det, "ScontoMaggiorazione")
-            _add(sc, "Tipo", "SC")
-            _add(sc, "Percentuale", _money(sconto))
-        _add(det, "PrezzoTotale", _money(totale_linea))
-        _add(det, "AliquotaIVA", _money(aliquota))
-
-    totale_documento = Decimal("0")
-    for aliquota, imponibile in sorted(riepilogo.items()):
-        imposta = (imponibile * aliquota / 100).quantize(_CENT, rounding=ROUND_HALF_UP)
-        totale_documento += imponibile + imposta
-        riep = _add(beni, "DatiRiepilogo")
-        _add(riep, "AliquotaIVA", _money(aliquota))
-        _add(riep, "ImponibileImporto", _money(imponibile))
-        _add(riep, "Imposta", _money(imposta))
-        _add(riep, "EsigibilitaIVA", "I")
-
     generali = _add(body, "DatiGenerali")
-    doc = _add(generali, "DatiGeneraliDocumento")
-    _add(doc, "TipoDocumento", "TD01")
-    _add(doc, "Divisa", "EUR")
-    _add(doc, "Data", payload.data.isoformat())
-    _add(doc, "Numero", payload.numero_fattura)
-    _add(doc, "ImportoTotaleDocumento", _money(totale_documento))
-    body.append(beni)
-    return root, totale_documento
+    documento = _add(generali, "DatiGeneraliDocumento")
+    _add(documento, "TipoDocumento", "TD01")
+    _add(documento, "Divisa", "EUR")
+    _add(documento, "Data", payload.data.isoformat())
+    _add(documento, "Numero", payload.numero_fattura)
+    _add(documento, "ImportoTotaleDocumento", money_text(as_decimal(totals["totale"])))
 
-'''
-Genera il file XML della FatturaPA a partire dai dati forniti.
-Restituisce il percorso del file XML generato.
-'''
+    beni = _add(body, "DatiBeniServizi")
+    for line, calculated in zip(payload.linee, calculated_lines, strict=True):
+        detail = _add(beni, "DettaglioLinee")
+        _add(detail, "NumeroLinea", calculated["numero_linea"])
+        _add(detail, "Descrizione", line.descrizione)
+        # Quantità/prezzo conservano i decimali ammessi da FatturaPA; gli importi
+        # rimangono invece a due centesimi, come richiesto dal tipo XML del totale riga.
+        _add(detail, "Quantita", decimal_xml_text(as_decimal(calculated["quantita"])))
+        _add(detail, "PrezzoUnitario", decimal_xml_text(as_decimal(calculated["prezzo_unitario"])))
+        discount = as_decimal(calculated["sconto_percentuale"])
+        if discount:
+            sconto = _add(detail, "ScontoMaggiorazione")
+            _add(sconto, "Tipo", "SC")
+            _add(sconto, "Percentuale", money_text(discount))
+        _add(detail, "PrezzoTotale", money_text(as_decimal(calculated["prezzo_totale"])))
+        _add(detail, "AliquotaIVA", money_text(as_decimal(calculated["aliquota_iva"])))
+
+    for summary in vat_summary:
+        recap = _add(beni, "DatiRiepilogo")
+        _add(recap, "AliquotaIVA", money_text(as_decimal(summary["aliquota_iva"])))
+        _add(recap, "ImponibileImporto", money_text(as_decimal(summary["imponibile"])))
+        _add(recap, "Imposta", money_text(as_decimal(summary["iva"])))
+        _add(recap, "EsigibilitaIVA", "I")
+
+    return root
+
+
 def generate_fatturapa_xml(data: dict) -> Path:
-    """Genera l'XML FatturaPA completo e lo salva nel percorso configurato."""
+    """Scrive su disco l'XML usando esclusivamente il risultato condiviso del calcolo."""
     payload = InvoicePayload.from_dict(data["payload"])
-    root, _ = build_fatturapa_tree(payload)
+    calculation = data.get("calcolo")
+    if calculation is None:
+        raise ValueError("Il risultato del calcolo fiscale è obbligatorio per generare l'XML")
+    root = build_fatturapa_tree(payload, calculation)
 
     output_dir = Path(settings.invoice_output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -153,6 +117,5 @@ def generate_fatturapa_xml(data: dict) -> Path:
     etree.ElementTree(root).write(
         str(file_path), encoding="UTF-8", xml_declaration=True, pretty_print=True
     )
-
-    repo.set_status(payload.invoice_id, InvoiceStatus.XML_GENERATO)
+    repo.set_status(payload.invoice_id, InvoiceStatus.XML_GENERATO, xml_path=str(file_path))
     return file_path

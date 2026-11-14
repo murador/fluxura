@@ -6,7 +6,10 @@ fattura, riga fattura e payload complessivo.
 
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 from enum import StrEnum
+
+from fluxura.domain.money import as_decimal
 
 
 class InvoiceStatus(StrEnum):
@@ -26,19 +29,27 @@ class InvoiceLine:
     """Rappresenta una singola riga economica della fattura."""
 
     descrizione: str
-    quantita: float
-    prezzo_unitario: float
-    aliquota_iva: float
-    sconto_percentuale: float = 0.0
+    quantita: Decimal
+    prezzo_unitario: Decimal
+    aliquota_iva: Decimal
+    sconto_percentuale: Decimal = Decimal("0")
+
+    def __post_init__(self) -> None:
+        # Decimal(str(...)) evita di incorporare nel dominio gli errori binari dei float JSON/Python.
+        self.quantita = as_decimal(self.quantita)
+        self.prezzo_unitario = as_decimal(self.prezzo_unitario)
+        self.aliquota_iva = as_decimal(self.aliquota_iva)
+        self.sconto_percentuale = as_decimal(self.sconto_percentuale)
 
     def to_dict(self) -> dict:
         """Serializza la riga in un dizionario JSON-friendly."""
         return {
             "descrizione": self.descrizione,
-            "quantita": self.quantita,
-            "prezzo_unitario": self.prezzo_unitario,
-            "aliquota_iva": self.aliquota_iva,
-            "sconto_percentuale": self.sconto_percentuale,
+            # Le stringhe preservano esattamente i decimali attraversando Celery/JSON.
+            "quantita": str(self.quantita),
+            "prezzo_unitario": str(self.prezzo_unitario),
+            "aliquota_iva": str(self.aliquota_iva),
+            "sconto_percentuale": str(self.sconto_percentuale),
         }
 
     @classmethod

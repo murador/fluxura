@@ -10,6 +10,8 @@ from fluxura.ingestion.schemas import InvoiceIn
 
 metadata = MetaData()
 
+# These fixed scales match the FatturaPA decimal limits and keep PostgreSQL
+# from returning values that the calculation cannot represent in the XML.
 invoices_table = Table(
     "invoices",
     metadata,
@@ -26,10 +28,10 @@ invoice_lines_table = Table(
     Column("id", Integer, primary_key=True),
     Column("invoice_id", Integer, ForeignKey("invoices.id"), nullable=False),
     Column("descrizione", String, nullable=False),
-    Column("quantita", Numeric, nullable=False),
-    Column("prezzo_unitario", Numeric, nullable=False),
-    Column("aliquota_iva", Numeric, nullable=False),
-    Column("sconto_percentuale", Numeric, nullable=False, server_default="0"),
+    Column("quantita", Numeric(20, 8), nullable=False),
+    Column("prezzo_unitario", Numeric(19, 8), nullable=False),
+    Column("aliquota_iva", Numeric(5, 2), nullable=False),
+    Column("sconto_percentuale", Numeric(5, 2), nullable=False, server_default="0"),
 )
 
 
@@ -78,10 +80,10 @@ class PostgresInvoiceSource:
             linee=[
                 InvoiceLine(
                     descrizione=r["descrizione"],
-                    quantita=float(r["quantita"]),
-                    prezzo_unitario=float(r["prezzo_unitario"]),
-                    aliquota_iva=float(r["aliquota_iva"]),
-                    sconto_percentuale=float(r["sconto_percentuale"]),
+                    quantita=r["quantita"],
+                    prezzo_unitario=r["prezzo_unitario"],
+                    aliquota_iva=r["aliquota_iva"],
+                    sconto_percentuale=r["sconto_percentuale"],
                 )
                 for r in rows
             ],

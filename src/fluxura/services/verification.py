@@ -108,7 +108,15 @@ def validate_xml(xml_path: Path, xsd_path: Path | None = None) -> bool:
 
 def _fail(invoice_id: int, errors: list[XsdError]) -> None:
     error = XmlValidationError(errors)
-    repo.set_status(invoice_id, InvoiceStatus.ERRORE_VALIDAZIONE, error=str(error))
+    try:
+        repo.set_status(invoice_id, InvoiceStatus.ERRORE_VALIDAZIONE, error=str(error))
+    except Exception as persistence_error:
+        # Mantiene sia la diagnosi XSD sia il guasto DB quando non è possibile
+        # registrare la validazione fallita nello stato persistente.
+        raise ExceptionGroup(
+            f"Validazione XML fallita e errore non persistito per fattura {invoice_id}",
+            [error, persistence_error],
+        )
     raise error
 
 

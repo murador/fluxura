@@ -147,3 +147,18 @@ sistema di migrazioni.
 4. Implementare il repository transazionale e collegarlo a tutte le fasi.
 5. Eseguire i test unitari e d'integrazione e aggiornare la documentazione
    architetturale in base al comportamento effettivamente realizzato.
+
+## Scelte implementate
+
+- I valori monetari, le quantità e le percentuali sono rappresentati con
+  `Decimal`; i confini Celery serializzano i decimali come stringhe.
+- Gli importi di riga sono arrotondati al centesimo con `ROUND_HALF_UP`, poi
+  l'IVA è aggregata per aliquota e arrotondata allo stesso modo. Questa scelta
+  allinea il calcolo ai campi di importo del tracciato e va comunque verificata
+  rispetto alle regole contabili specifiche dell'installazione.
+- La tabella `invoice_processing_state`, gestita da Alembic, conserva lo stato
+  corrente, l'ultimo errore e il percorso XML. Le tabelle sorgenti non sono
+  gestite da questa migrazione; non è inclusa una cronologia completa degli
+  eventi.
+- Lo stato `INVIATA` non viene assegnato dal mittente PEC stub: sarà usato
+  solo quando un provider confermerà una trasmissione reale.

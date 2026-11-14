@@ -8,11 +8,11 @@ e inoltrarlo attraverso un canale PEC. Il flusso principale è composto da
 servizi separati e coordinato da task Celery; FastAPI espone i punti di
 ingresso HTTP.
 
-Il repository contiene una vertical slice dimostrativa, non un servizio
-produttivo completo. In particolare, il repository che registra gli stati è
-in memoria, il passaggio di approvazione manuale è un hook sempre positivo e
-il mittente PEC non effettua un invio di rete. Queste differenze sono
-importanti per interpretare correttamente quanto segue.
+Il repository contiene una vertical slice, non un servizio produttivo
+completo. Gli stati sono persistiti in PostgreSQL e i calcoli monetari usano
+`Decimal`; l'approvazione manuale resta un hook sempre positivo e il mittente
+PEC non effettua un invio di rete. Queste differenze sono importanti per
+interpretare correttamente quanto segue.
 
 ## 2. Vista d'insieme
 
@@ -39,8 +39,8 @@ FastAPI (fluxura.api.app)
 ```
 
 Il broker trasporta task e risultati serializzati in JSON. PostgreSQL fornisce
-la sorgente opzionale delle fatture; non è ancora il repository persistente
-dello stato di avanzamento. I file XML sono scritti sul filesystem del worker.
+la sorgente opzionale delle fatture e conserva lo stato corrente nella tabella
+`invoice_processing_state`. I file XML sono scritti sul filesystem del worker.
 Perciò un'installazione con più worker deve condividere o rendere persistente
 la directory di output se i task successivi possono essere eseguiti su nodi
 diversi.
@@ -54,13 +54,14 @@ diversi.
 | Ingestione | `src/fluxura/ingestion/sources.py` | Definisce il contratto `InvoiceSource` e le implementazioni JSON e PostgreSQL. La sorgente DB legge testata e righe e produce lo stesso `InvoicePayload` utilizzato dal resto del flusso. |
 | Dominio | `src/fluxura/domain/models.py` | Definisce `InvoiceLine`, `InvoicePayload` e `InvoiceStatus`, cioè i dati condivisi e gli stati logici della fattura. `to_dict`/`from_dict` rendono il payload trasferibile tra task Celery. |
 | Pipeline | `src/fluxura/pipeline/tasks.py` | Contiene i task Celery e compone la catena asincrona. Ogni fase riceve il risultato serializzabile della fase precedente. |
-| Servizi | `src/fluxura/services/extraction.py` | Percorso di estrazione legacy: usa il repository demo/in-memory e crea un payload. Non è il percorso Postgres usato dai task `ingest_db_task`. |
-| Servizi | `src/fluxura/services/calculation.py` | Calcola imponibile, IVA e totale applicando sconti e quantità. Restituisce il payload insieme ai totali. |
-| Servizi | `src/fluxura/services/xml_generation.py` | Genera il tracciato FPR12 a partire dal payload e dai totali, aggrega imponibili per aliquota IVA e salva l'XML nella directory configurata. |
+| Servizi | `src/fluxura/services/extraction.py` | Carica la fattura dalla sorgente PostgreSQL; una fattura inesistente produce un errore esplicito, non un payload demo. |
+| Servizi | `src/fluxura/services/calculation.py` | Calcola importi con `Decimal`, arrotondamento `ROUND_HALF_UP` al centesimo per riga e per imposta aggregata. Restituisce anche le righe e i riepiloghi consumati dalla generazione XML. |
+| Servizi | `src/fluxura/services/xml_generation.py` | Genera il tracciato FPR12 usando le righe e i totali già calcolati, senza ricalcolare le formule; salva il percorso XML. |
 | Servizi | `src/fluxura/services/verification.py` | Valida l'XML contro lo schema XSD locale, registra errori di validazione e fornisce il punto di aggancio per l'approvazione umana. |
-| Servizi | `src/fluxura/services/pec_sender.py` | Punto di integrazione del canale PEC. Nell'implementazione attuale marca la fattura come inviata, senza trasmettere il file. |
+| Servizi | `src/fluxura/services/pec_sender.py` | Punto di integrazione PEC. Lo stub controlla che il file esista ma non marca la fattura come inviata, poiché non trasmette il documento. |
 | Persistenza | `src/fluxura/infrastructure/db.py` | Crea l'engine SQLAlchemy e la factory di sessioni usando la configurazione; costituisce la base per l'accesso al database. |
-| Persistenza | `src/fluxura/infrastructure/repository.py` | Implementa lo stato volatile in memoria e un dataset dimostrativo di fallback. Non salva stato o errori in PostgreSQL. |
+| Persistenza | `src/fluxura/infrastructure/repository.py` | Salva stato corrente, errori e percorso XML in PostgreSQL con transazioni SQLAlchemy e transizioni controllate. |
+| Migrazioni | `migrations/` | Versiona lo schema applicativo Alembic; la migrazione iniziale crea solo la tabella di stato. |
 | Configurazione | `src/fluxura/config.py`, `src/fluxura/celery_app.py` | Caricano la configurazione runtime e inizializzano Celery con broker, backend e serializzazione JSON. |
 | Formati | `src/fluxura/schemas/fatturapa/` | Include gli XSD usati per la validazione offline. Gli hash sono controllati dai test. |
 
@@ -70,8 +71,13 @@ diversi.
   ingresso.
 - Il payload serializzato contiene `invoice_id`, anagrafiche, numero, data
   ISO-8601 e righe; questo è il contratto trasferito attraverso Celery.
-- Il calcolo aggiunge la struttura `totali` con `imponibile`, `iva` e
-  `totale`. La generazione XML usa sia il payload sia i dati economici.
+- Prezzi, quantità, aliquote e sconti sono rappresentati con `Decimal`; i
+  decimali attraversano Celery come stringhe per evitare perdita di precisione.
+- Il calcolo aggiunge `calcolo`, con valori per riga, riepilogo IVA e totali.
+  La generazione XML usa gli stessi valori, evitando una seconda formula.
+- Gli importi di riga sono arrotondati al centesimo con `ROUND_HALF_UP`;
+  l'imposta viene arrotondata allo stesso modo dopo l'aggregazione per aliquota.
+  La conformità contabile di questa regola va verificata per il contesto d'uso.
 - Tra task Celery si passano dizionari JSON o stringhe (ad esempio il percorso
   dell'XML), non sessioni DB o oggetti non serializzabili.
 
@@ -104,8 +110,9 @@ ingest_db / ingest_json
 - **Ingestione**: produce il payload di dominio. La sorgente JSON applica la
   validazione Pydantic; la sorgente PostgreSQL legge testata e righe dalle
   tabelle `invoices` e `invoice_lines`.
-- **Calcolo**: calcola gli importi applicando lo sconto alla riga, poi quantità
-  e aliquota IVA. I risultati monetari vengono arrotondati a due decimali.
+- **Calcolo**: calcola con `Decimal` il totale netto di ogni riga applicando
+  sconto e quantità, quindi lo arrotonda a due decimali. Aggrega le righe per
+  aliquota e arrotonda a due decimali l'imposta di ciascun riepilogo.
 - **Generazione**: costruisce l'XML FatturaPA FPR12, lo scrive come
   `fattura_<invoice_id>.xml` sotto `FLUXURA_INVOICE_OUTPUT_DIR` e restituisce
   il percorso.
@@ -113,26 +120,24 @@ ingest_db / ingest_json
   documenti malformati, non conformi o con DTD. Se la validazione fallisce,
   solleva un errore e Celery non esegue il task PEC. L'hook
   `request_manual_approval` restituisce sempre `True` nella versione attuale.
-- **Invio**: `send_via_pec` al momento non contatta PEC, SMTP o SDI; aggiorna
-  soltanto lo stato in memoria.
+- **Invio**: `send_via_pec` al momento non contatta PEC, SMTP o SDI e non
+  imposta lo stato `INVIATA`.
 
-## 5. Stato e persistenza: limiti attuali
+## 5. Stato e persistenza
 
 `InvoiceStatus` modella le fasi `estratta`, `calcolata`, `xml_generato`,
-`verificata`, `errore_validazione`, `inviata` ed `errore`. I servizi aggiornano
-lo stato tramite `InvoiceRepository`, ma ogni servizio/task crea o importa
-istanze di repository in memoria. Di conseguenza:
+`verificata`, `errore_validazione`, `inviata` ed `errore`. `InvoiceRepository`
+salva stato corrente, ultimo errore, date e percorso XML in
+`invoice_processing_state`. Ogni aggiornamento usa una transazione e stati
+condivisi tra worker. Le transizioni valide sono controllate e le fasi fallite
+registrano l'errore; se anche la persistenza dell'errore fallisce, entrambe le
+eccezioni vengono propagate.
 
-- gli stati non sono condivisi in modo affidabile tra processi o worker e
-  scompaiono al riavvio;
-- `db.py` configura SQLAlchemy, ma il repository di stato non lo usa;
-- PostgreSQL è una sorgente di ingresso, non la persistenza del ciclo di vita;
-- la definizione delle tabelle in `ingestion/sources.py` e lo script di seed
-  servono all'ingestione/demo e non costituiscono un sistema di migrazioni.
-
-Per uso produttivo occorre sostituire il repository volatile con persistenza
-transazionale, definire migrazioni e modellare in modo condiviso stati, errori,
-tentativi e riferimenti ai documenti.
+Lo schema è gestito da Alembic: eseguire `alembic upgrade head` con
+`FLUXURA_DATABASE_URL` configurata prima di avviare i worker. La migrazione non
+crea né modifica le tabelle sorgenti `invoices` e `invoice_lines`. È mantenuta
+solo la riga di stato corrente; non è implementata una cronologia completa dei
+tentativi.
 
 ## 6. Orchestrazione e infrastruttura
 
@@ -151,9 +156,8 @@ task Celery.
 
 `pipeline/workflows/prefect_flow.py` e `pipeline/workflows/airflow_dag.py`
 rappresentano definizioni alternative delle fasi, non vengono invocate
-dall'API e non fanno parte della catena Celery primaria. Riutilizzano i servizi
-ma alcuni passaggi, come l'estrazione, seguono il percorso legacy del
-repository demo. Airflow richiede inoltre un ambiente con il pacchetto Airflow,
+dall'API e non fanno parte della catena Celery primaria. Riutilizzano i servizi.
+Airflow richiede inoltre un ambiente con il pacchetto Airflow,
 che non è incluso tra le dipendenze dichiarate in `pyproject.toml`.
 
 ### Esecuzione containerizzata
@@ -210,18 +214,17 @@ DOCKER_USERNAME=glutters IMAGE_TAG=v1.1.0 ./scripts/docker/build-and-deploy.sh -
 ## 8. Verifica automatizzata
 
 La suite in `tests/` copre la validazione e conversione dei dati in ingresso,
-gli endpoint API, la lettura della sorgente SQLAlchemy, la generazione XML e
-la validazione XSD, inclusi documenti non validi e DTD. I test verificano
-comportamenti dei moduli e non attestano l'integrazione con un provider PEC,
-la persistenza dello stato tra worker o un deployment distribuito completo.
+gli endpoint API, la lettura della sorgente SQLAlchemy, il calcolo decimale,
+la generazione XML e la validazione XSD, inclusi documenti non validi e DTD.
+Verifica inoltre migrazioni e persistenza tra sessioni SQLite; un test
+PostgreSQL opzionale usa `FLUXURA_TEST_DATABASE_URL`. La suite non attesta
+l'integrazione con un provider PEC o un deployment distribuito completo.
 
 ## 9. Aspetti operativi e sicurezza da completare
 
 - L'API non implementa autenticazione o autorizzazione.
 - L'approvazione manuale è simulata e l'invio PEC è uno stub: non considerarli
   processi effettivi di approvazione o trasmissione fiscale.
-- Il repository dello stato è volatile; non è adatto a tracciare il ciclo
-  operativo in produzione.
 - Gli XML devono essere collocati su storage condiviso e protetto quando i
   worker sono distribuiti.
 - Credenziali, segreti e policy di rete devono essere gestiti con strumenti

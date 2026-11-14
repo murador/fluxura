@@ -47,7 +47,7 @@ Avvio: `uvicorn fluxura.api.app:app`. Programmaticamente: `dispatch_invoice_pipe
 
 - **Celery + Redis/RabbitMQ**: esecuzione task asincroni e scalabilità orizzontale.
 - **Prefect / Airflow**: orchestrazione a DAG, pause, retry, approvazioni.
-- **PostgreSQL**: stato fattura (`estratta`, `calcolata`, `xml_generato`, `verificata`, `inviata`) e logging errori.
+- **PostgreSQL**: stato persistente fattura (`estratta`, `calcolata`, `xml_generato`, `verificata`) e diagnostica degli errori. `inviata` è riservato alla futura conferma di un provider PEC/SDI.
 
 ## Quick start
 
@@ -57,6 +57,16 @@ python -m venv .venv
 source .venv/bin/activate
 pip install -e .
 ```
+
+Prima di avviare API e worker, applicare le migrazioni dello stato fattura:
+
+```bash
+alembic upgrade head
+```
+
+Il comando usa `FLUXURA_DATABASE_URL`, come l'applicazione. Le migrazioni
+creano solo la tabella `invoice_processing_state`; le tabelle sorgenti
+`invoices` e `invoice_lines` restano di proprietà del database di origine.
 
 Avvio worker Celery:
 

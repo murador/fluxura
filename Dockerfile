@@ -12,6 +12,8 @@ RUN apt-get update \
 COPY pyproject.toml README.md /app/
 COPY src /app/src
 COPY celeryconfig.py /app/celeryconfig.py
+COPY alembic.ini /app/alembic.ini
+COPY migrations /app/migrations
 
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir .

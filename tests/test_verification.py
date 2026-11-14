@@ -4,8 +4,12 @@ import shutil
 from pathlib import Path
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from fluxura.domain.models import InvoiceStatus
+from fluxura.infrastructure.repository import Base, InvoiceRepository
 from fluxura.services import verification
 from fluxura.services.verification import XmlValidationError, validate_xml
 
@@ -14,7 +18,9 @@ FIXTURE = Path(__file__).parent / "fixtures" / "fattura_1.xml"
 
 @pytest.fixture(autouse=True)
 def fresh_repo(monkeypatch):
-    repo = verification.InvoiceRepository()
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    repo = InvoiceRepository(sessionmaker(bind=engine, expire_on_commit=False))
     monkeypatch.setattr(verification, "repo", repo)
     return repo
 
@@ -30,7 +36,7 @@ def _copy(tmp_path: Path, invoice_id: int, content: str | None = None) -> Path:
 
 def test_valid_xml_sets_verificata(tmp_path, fresh_repo):
     assert validate_xml(_copy(tmp_path, 1)) is True
-    assert fresh_repo._state[1]["status"] == InvoiceStatus.VERIFICATA.value
+    assert fresh_repo.get_state(1)["status"] == InvoiceStatus.VERIFICATA.value
 
 
 def test_missing_required_field(tmp_path, fresh_repo):
@@ -38,7 +44,7 @@ def test_missing_required_field(tmp_path, fresh_repo):
     with pytest.raises(XmlValidationError) as exc:
         validate_xml(_copy(tmp_path, 2, content))
     assert exc.value.errors and exc.value.errors[0].line > 0
-    state = fresh_repo._state[2]
+    state = fresh_repo.get_state(2)
     assert state["status"] == InvoiceStatus.ERRORE_VALIDAZIONE.value
     assert state["error"]
 
@@ -47,7 +53,7 @@ def test_wrong_type(tmp_path, fresh_repo):
     content = FIXTURE.read_text(encoding="utf-8").replace("<Data>2026-01-15</Data>", "<Data>15/01/2026</Data>")
     with pytest.raises(XmlValidationError):
         validate_xml(_copy(tmp_path, 3, content))
-    assert fresh_repo._state[3]["status"] == InvoiceStatus.ERRORE_VALIDAZIONE.value
+    assert fresh_repo.get_state(3)["status"] == InvoiceStatus.ERRORE_VALIDAZIONE.value
 
 
 def test_wrong_element_order(tmp_path):
@@ -62,7 +68,7 @@ def test_wrong_element_order(tmp_path):
 def test_malformed_xml(tmp_path, fresh_repo):
     with pytest.raises(XmlValidationError):
         validate_xml(_copy(tmp_path, 5, "<a><b></a>"))
-    assert fresh_repo._state[5]["status"] == InvoiceStatus.ERRORE_VALIDAZIONE.value
+    assert fresh_repo.get_state(5)["status"] == InvoiceStatus.ERRORE_VALIDAZIONE.value
 
 
 def test_missing_xsd(tmp_path):
