@@ -61,7 +61,13 @@ def _invoice_id(value: object) -> int | None:
         return None
     return invoice_id if invoice_id > 0 else None
 
-
+'''
+descrizione della funzione _contains_validation_failure:
+    Restituisce True se l'errore passato è un XmlValidationError o se contiene
+    ricorsivamente un XmlValidationError all'interno di un ExceptionGroup.
+    Perchè un XmlValidationError indica un problema di validazione XML
+    che deve essere gestito separatamente dagli altri errori.
+'''
 def _contains_validation_failure(error: Exception) -> bool:
     if isinstance(error, XmlValidationError):
         return True
