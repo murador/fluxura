@@ -133,6 +133,12 @@ condivisi tra worker. Le transizioni valide sono controllate e le fasi fallite
 registrano l'errore; se anche la persistenza dell'errore fallisce, entrambe le
 eccezioni vengono propagate.
 
+Nel flusso Celery, i worker di ingestione, calcolo, generazione XML e verifica
+registrano rispettivamente `estratta`, `calcolata`, `xml_generato` e
+`verificata`. La verifica XML può registrare `errore_validazione`; gli errori
+delle altre fasi registrano `errore`. Il task PEC attuale è uno stub e non
+aggiorna lo stato a `inviata`.
+
 Lo schema è gestito da Alembic: eseguire `alembic upgrade head` con
 `FLUXURA_DATABASE_URL` configurata prima di avviare i worker. La migrazione non
 crea né modifica le tabelle sorgenti `invoices` e `invoice_lines`. È mantenuta
