@@ -15,6 +15,7 @@ repo = InvoiceRepository()
 NS = "http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2"
 
 
+# Crea un elemento XML figlio e, se presente, ne imposta il testo.
 def _add(parent: etree._Element, tag: str, text: str | None = None) -> etree._Element:
     element = etree.SubElement(parent, tag)
     if text is not None:
@@ -22,6 +23,7 @@ def _add(parent: etree._Element, tag: str, text: str | None = None) -> etree._El
     return element
 
 
+# Aggiunge al soggetto i dati di sede richiesti dalla FatturaPA.
 def _sede(parent: etree._Element, soggetto: dict) -> None:
     sede = _add(parent, "Sede")
     _add(sede, "Indirizzo", soggetto["indirizzo"])
@@ -32,6 +34,7 @@ def _sede(parent: etree._Element, soggetto: dict) -> None:
     _add(sede, "Nazione", soggetto.get("nazione", "IT"))
 
 
+# Compone i dati identificativi e fiscali di cedente o cessionario.
 def _dati_anagrafici(parent: etree._Element, soggetto: dict, regime: str | None = None) -> None:
     dati = _add(parent, "DatiAnagrafici")
     fiscale = _add(dati, "IdFiscaleIVA")
@@ -42,6 +45,7 @@ def _dati_anagrafici(parent: etree._Element, soggetto: dict, regime: str | None 
         _add(dati, "RegimeFiscale", regime)
 
 
+# Costruisce l'albero XML FatturaPA usando payload e risultati del calcolo fiscale.
 def build_fatturapa_tree(payload: InvoicePayload, calculation: dict) -> etree._Element:
     """Costruisce l'XML senza ricalcolare importi già determinati dal servizio fiscale."""
     calculated_lines = calculation["linee"]
@@ -51,6 +55,7 @@ def build_fatturapa_tree(payload: InvoicePayload, calculation: dict) -> etree._E
         raise ValueError("Il calcolo deve contenere una riga per ogni riga fattura")
 
     root = etree.Element(f"{{{NS}}}FatturaElettronica", nsmap={"p": NS}, versione="FPR12")
+    # La testata identifica i dati di trasmissione e le parti coinvolte nella fattura.
     header = _add(root, "FatturaElettronicaHeader")
     trasmissione = _add(header, "DatiTrasmissione")
     mittente = _add(trasmissione, "IdTrasmittente")
@@ -67,6 +72,7 @@ def build_fatturapa_tree(payload: InvoicePayload, calculation: dict) -> etree._E
     _dati_anagrafici(cessionario, payload.destinatario)
     _sede(cessionario, payload.destinatario)
 
+    # Il corpo riporta i dati del documento, le righe calcolate e i riepiloghi IVA.
     body = _add(root, "FatturaElettronicaBody")
     generali = _add(body, "DatiGenerali")
     documento = _add(generali, "DatiGeneraliDocumento")
@@ -93,6 +99,7 @@ def build_fatturapa_tree(payload: InvoicePayload, calculation: dict) -> etree._E
         _add(detail, "PrezzoTotale", money_text(as_decimal(calculated["prezzo_totale"])))
         _add(detail, "AliquotaIVA", money_text(as_decimal(calculated["aliquota_iva"])))
 
+    # Il riepilogo è prodotto dal calcolo condiviso, senza ricalcolare imponibile o IVA.
     for summary in vat_summary:
         recap = _add(beni, "DatiRiepilogo")
         _add(recap, "AliquotaIVA", money_text(as_decimal(summary["aliquota_iva"])))
@@ -103,6 +110,7 @@ def build_fatturapa_tree(payload: InvoicePayload, calculation: dict) -> etree._E
     return root
 
 
+# Serializza l'albero FatturaPA su disco e aggiorna lo stato della fattura.
 def generate_fatturapa_xml(data: dict) -> Path:
     """Scrive su disco l'XML usando esclusivamente il risultato condiviso del calcolo."""
     payload = InvoicePayload.from_dict(data["payload"])
