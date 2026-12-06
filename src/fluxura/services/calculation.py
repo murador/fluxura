@@ -85,6 +85,13 @@ def calculate_totals(payload: InvoicePayload) -> dict:
 
 def _percentage(value: Decimal, label: str) -> Decimal:
     decimal_value = as_decimal(value)
+    # quantizza il valore per assicurarsi che abbia al massimo due decimali,
+    # come richiesto dal tipo XML per percentuali.
+    # quantize_money assicura due decimali.
+    # quantize_money non calcola un importo: arrotonda un Decimal al centesimo più vicino,
+    # restituendo un valore con due cifre decimali. Usa ROUND_HALF_UP, quindi, 
+    # per esempio, 12,345 diventa 12,35 e 12,344 diventa 12,34. 
+    # La regola è definita in money.py.
     normalized = quantize_money(decimal_value)
     if normalized != decimal_value or not Decimal("0") <= normalized <= HUNDRED:
         raise ValueError(f"{label} deve avere al massimo due decimali ed essere tra 0 e 100")
