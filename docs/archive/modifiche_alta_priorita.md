@@ -1,4 +1,10 @@
-# Piano delle modifiche ad alta priorità
+# [Storico] Piano delle modifiche ad alta priorità
+
+> Il piano iniziale qui sotto è stato superato: i calcoli `Decimal` e la
+> persistenza dello stato descritti come lavori futuri sono già implementati.
+> Il resoconto delle scelte è conservato come riferimento storico. Per la
+> situazione attuale vedere [l'architettura](../architecture.md) e per i
+> prossimi interventi la [roadmap](../plans/piano_implementazione_release.md).
 
 Questo documento descrive esclusivamente gli interventi della **priorità 1**:
 

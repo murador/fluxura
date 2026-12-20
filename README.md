@@ -2,15 +2,22 @@
 
 Pipeline distribuita e verificabile per la gestione di alti volumi di fatture elettroniche (FatturaPA).
 
+Per lo stato effettivo del progetto, le decisioni accettate e il punto da cui
+riprendere le implementazioni, consulta l'[indice della documentazione](docs/README.md).
+
 ## Obiettivo
 
-Organizzare il progetto in 5 fasi operative indipendenti e scalabili:
+La pipeline implementata elabora una fattura fino alla revisione umana
+dell'output tramite API:
 
 1. **Estrazione**: query su DB e lettura soggetti.
 2. **Calcolo**: importi, IVA, sconti e regole fiscali.
 3. **Generazione**: XML conforme FatturaPA.
-4. **Verifica**: validazione XSD e approvazione manuale.
-5. **Invio PEC**: invio tramite API PEC/SMTP/SDI.
+4. **Controllo**: validazione XSD e decisione autenticata del reviewer.
+
+L'invio PEC/SDI è escluso dalla release `1.0.0` proposta. Lo stato `verificata`
+si raggiunge solo dopo approvazione dell'XML corrente; il rifiuto richiede una
+motivazione e lascia la fattura non verificata.
 
 ## Struttura del progetto
 
@@ -36,18 +43,24 @@ fluxura/
 
 ## Punti di caricamento (ingestion)
 
-L'API Gateway (`fluxura.api.app`, nessuna autenticazione per ora) accoda la pipeline su Celery:
+L'API Gateway (`fluxura.api.app`) accoda la pipeline su Celery:
 
 - `POST /invoices` – fattura in formato JSON (validata con Pydantic, `fluxura.ingestion.schemas.InvoiceIn`).
 - `POST /invoices/{invoice_id}/process` – carica la fattura da Postgres (tabelle `invoices` / `invoice_lines`, vedi `fluxura.ingestion.sources`).
+- `GET /invoices/{invoice_id}/output` e `GET/POST /invoices/{invoice_id}/review` – consultazione e decisione di revisione, protette da token Bearer.
+- `POST /invoices/{invoice_id}/revisions` – invio di un payload corretto dopo un rifiuto, protetto da token Bearer.
 
-Avvio: `uvicorn fluxura.api.app:app`. Programmaticamente: `dispatch_invoice_pipeline(invoice_id=42)` oppure `dispatch_invoice_pipeline(payload={...})`.
+Gli endpoint di ingestione non hanno ancora autenticazione generale; non
+esporre l'API a reti condivise. Per avvio e configurazione reviewer consulta
+[l'architettura](docs/architecture.md). Programmaticamente:
+`dispatch_invoice_pipeline(invoice_id=42)` oppure
+`dispatch_invoice_pipeline(payload={...})`.
 
 ## Tecnologie chiave
 
-- **Celery + Redis/RabbitMQ**: esecuzione task asincroni e scalabilità orizzontale.
-- **Prefect / Airflow**: orchestrazione a DAG, pause, retry, approvazioni.
-- **PostgreSQL**: stato persistente fattura (`estratta`, `calcolata`, `xml_generato`, `verificata`) e diagnostica degli errori. `inviata` è riservato alla futura conferma di un provider PEC/SDI.
+- **Celery + Redis**: esecuzione task asincroni; Redis è il broker predefinito.
+- **Prefect / Airflow**: orchestrazioni alternative, non usate dall'API.
+- **PostgreSQL**: stato fattura, versioni XML e decisioni reviewer. `inviata` è riservato alla futura conferma di un provider PEC/SDI.
 
 ## Quick start
 
@@ -65,8 +78,8 @@ alembic upgrade head
 ```
 
 Il comando usa `FLUXURA_DATABASE_URL`, come l'applicazione. Le migrazioni
-creano solo la tabella `invoice_processing_state`; le tabelle sorgenti
-`invoices` e `invoice_lines` restano di proprietà del database di origine.
+creano lo stato e l'audit delle revisioni; le tabelle sorgenti `invoices` e
+`invoice_lines` restano di proprietà del database di origine.
 
 Avvio worker Celery:
 

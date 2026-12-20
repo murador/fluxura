@@ -5,7 +5,7 @@ prefisso ``FLUXURA_`` e fornire valori di default adatti allo sviluppo
 locale.
 """
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,6 +33,18 @@ class Settings(BaseSettings):
     invoice_output_dir: str = "artifacts/xml"
     # XSD FatturaPA per la validazione (vuoto = schema incluso nel pacchetto).
     xsd_path: str = ""
+    # Mappa token Bearer (chiave) -> identità reviewer (valore), da secret runtime.
+    reviewer_tokens: dict[str, str] = Field(default_factory=dict, repr=False)
+
+    @field_validator("reviewer_tokens")
+    @classmethod
+    def validate_reviewer_tokens(cls, value: dict[str, str]) -> dict[str, str]:
+        if any(
+            not token.strip() or not reviewer_id.strip() or len(reviewer_id) > 128
+            for token, reviewer_id in value.items()
+        ):
+            raise ValueError("Token e identità reviewer devono essere validi e non vuoti")
+        return value
 
 
 # Istanza singleton importabile dal resto del progetto.

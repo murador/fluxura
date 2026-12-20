@@ -10,6 +10,7 @@ from fluxura.config import settings
 from fluxura.domain.models import InvoiceLine, InvoicePayload, InvoiceStatus
 from fluxura.infrastructure.repository import Base, InvoiceRepository
 from fluxura.services import calculation, verification, xml_generation
+from fluxura.services import output_review
 from fluxura.services.calculation import calculate_totals
 from fluxura.services.verification import validate_xml
 from fluxura.pipeline import tasks
@@ -50,6 +51,7 @@ def _configure_repositories(monkeypatch, tmp_path, invoice_id: int):
     repo.set_status(invoice_id, InvoiceStatus.ESTRATTA)
     monkeypatch.setattr(calculation, "repo", repo)
     monkeypatch.setattr(verification, "repo", repo)
+    monkeypatch.setattr(output_review, "repo", repo)
     monkeypatch.setattr(xml_generation, "repo", repo)
     monkeypatch.setattr(tasks, "InvoiceRepository", lambda: repo)
     monkeypatch.setattr(settings, "invoice_output_dir", str(tmp_path))
@@ -62,11 +64,13 @@ def test_generated_xml_uses_calculated_totals_and_passes_xsd(tmp_path, monkeypat
     data = tasks.calculation_task.run(ingested)
     path = Path(tasks.generation_task.run(data))
 
-    assert path.name == "fattura_7.xml"
+    assert path.name.startswith("fattura_7_")
     assert tasks.verification_task.run(str(path)) == str(path)
     assert data["totali"] == {"imponibile": "190.00", "iva": "41.80", "totale": "231.80"}
     assert repo.get_state(7)["xml_path"] == str(path)
-    assert repo.get_state(7)["status"] == InvoiceStatus.VERIFICATA.value
+    assert repo.get_state(7)["status"] == InvoiceStatus.XML_GENERATO.value
+    review = repo.get_output_review(7, path.stem.rsplit("_", 1)[1])
+    assert review["decision"] == "in_attesa"
 
 
 def test_multiple_vat_rates_and_decimal_boundaries(tmp_path, monkeypatch):

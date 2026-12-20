@@ -1,4 +1,4 @@
-"""Servizi di verifica tecnica e approvazione manuale XML."""
+"""Servizi di validazione tecnica XML FatturaPA."""
 
 from dataclasses import dataclass
 from functools import lru_cache
@@ -75,11 +75,11 @@ Validazione di un file XML contro lo schema XSD.
 Imposta lo stato della fattura e solleva eccezioni in caso di errori.
 '''
 def validate_xml(xml_path: Path, xsd_path: Path | None = None) -> bool:
-    """Valida l'XML contro l'XSD ufficiale e, se conforme, imposta VERIFICATA.
+    """Valida l'XML contro l'XSD; la revisione umana determina lo stato VERIFICATA.
 
     In caso di errore imposta ERRORE_VALIDAZIONE e solleva ``XmlValidationError``.
     """
-    invoice_id = _invoice_id_from_path(xml_path)
+    invoice_id = invoice_id_from_xml_path(xml_path)
     schema = _load_schema(str(resolve_xsd_path(xsd_path)))
     parser = etree.XMLParser(no_network=True, resolve_entities=False)
 
@@ -102,7 +102,6 @@ def validate_xml(xml_path: Path, xsd_path: Path | None = None) -> bool:
             [XsdError(e.line, e.column, e.message, e.path or "") for e in schema.error_log],
         )
 
-    repo.set_status(invoice_id, InvoiceStatus.VERIFICATA)
     return True
 
 
@@ -120,12 +119,13 @@ def _fail(invoice_id: int, errors: list[XsdError]) -> None:
     raise error
 
 
-def request_manual_approval(xml_path: Path) -> bool:
-    """Hook di approvazione umana: sempre true in questa implementazione demo."""
-    # Hook per dashboard/web UI.
-    return True
-
-
-def _invoice_id_from_path(xml_path: Path) -> int:
-    """Estrae invoice_id dal nome file atteso: ``fattura_<id>.xml``."""
-    return int(xml_path.stem.split("_")[-1])
+def invoice_id_from_xml_path(xml_path: Path) -> int:
+    """Estrae l'identificativo dal nome fattura, con hash opzionale per i legacy."""
+    parts = xml_path.stem.split("_")
+    if len(parts) not in {2, 3} or parts[0] != "fattura" or not parts[1].isdecimal():
+        raise ValueError(f"Nome file XML non valido: {xml_path.name}")
+    if len(parts) == 3 and (
+        len(parts[2]) != 64 or any(char not in "0123456789abcdef" for char in parts[2])
+    ):
+        raise ValueError(f"Versione XML non valida nel nome file: {xml_path.name}")
+    return int(parts[1])

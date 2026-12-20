@@ -1,7 +1,9 @@
 """Generazione XML FatturaPA dai valori economici calcolati e verificabili."""
 
+import hashlib
 from decimal import Decimal
 from pathlib import Path
+from uuid import uuid4
 
 from lxml import etree
 
@@ -121,9 +123,16 @@ def generate_fatturapa_xml(data: dict) -> Path:
 
     output_dir = Path(settings.invoice_output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    file_path = output_dir / f"fattura_{payload.invoice_id}.xml"
-    etree.ElementTree(root).write(
-        str(file_path), encoding="UTF-8", xml_declaration=True, pretty_print=True
+    xml_bytes = etree.tostring(
+        root, encoding="UTF-8", xml_declaration=True, pretty_print=True
     )
+    output_sha256 = hashlib.sha256(xml_bytes).hexdigest()
+    file_path = output_dir / f"fattura_{payload.invoice_id}_{output_sha256}.xml"
+    temporary_path = output_dir / f".{file_path.name}.{uuid4().hex}.tmp"
+    try:
+        temporary_path.write_bytes(xml_bytes)
+        temporary_path.replace(file_path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
     repo.set_status(payload.invoice_id, InvoiceStatus.XML_GENERATO, xml_path=str(file_path))
     return file_path

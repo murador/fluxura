@@ -8,12 +8,12 @@ from celery import chain
 
 from fluxura.celery_app import celery_app
 from fluxura.domain.models import InvoicePayload, InvoiceStatus
-from fluxura.infrastructure.repository import InvoiceRepository
+from fluxura.infrastructure.repository import InvoiceOutputReviewError, InvoiceRepository
 from fluxura.ingestion.sources import JsonInvoiceSource, PostgresInvoiceSource
 from fluxura.services.calculation import calculate_totals
 from fluxura.services.extraction import extract_invoice
-from fluxura.services.pec_sender import send_via_pec
-from fluxura.services.verification import XmlValidationError, request_manual_approval, validate_xml
+from fluxura.services.output_review import OutputReviewConflict, register_output_for_review
+from fluxura.services.verification import XmlValidationError, validate_xml
 from fluxura.services.xml_generation import generate_fatturapa_xml
 
 logger = logging.getLogger(__name__)
@@ -26,6 +26,8 @@ def _run_phase(invoice_id: int | None, operation: Callable[[], T]) -> T:
         return operation()
     except Exception as phase_error:
         if _contains_validation_failure(phase_error):
+            raise
+        if isinstance(phase_error, (InvoiceOutputReviewError, OutputReviewConflict)):
             raise
         if invoice_id is None:
             logger.exception("Impossibile associare l'errore di pipeline a una fattura")
@@ -130,46 +132,23 @@ def generation_task(data: dict) -> str:
 
 @celery_app.task(name="fluxura.verify")
 def verification_task(xml_path: str) -> str:
-    """Valida e sottopone il documento all'approvazione prima dell'invio.
+    """Valida tecnicamente l'XML e lo mette in attesa di revisione via API.
 
-    Il percorso ricevuto dalla catena viene trasformato in ``Path`` e
-    sottoposto a due controlli consecutivi:
-
-    1. ``validate_xml`` verifica la conformità tecnica al formato previsto;
-    2. ``request_manual_approval`` rappresenta il passaggio di approvazione
-       funzionale/manuale.
-
-    L'invio viene consentito solo se entrambi i controlli restituiscono
-    ``True``. In caso contrario il task solleva ``ValueError``: la catena
-    Celery si interrompe e ``pec_sending_task`` non viene eseguito.
+    La validazione XSD non assegna ``VERIFICATA``: crea una richiesta di
+    revisione associata all'hash dell'XML. La decisione del reviewer via API
+    è l'unico passaggio che può completare la verifica.
     """
     path = Path(xml_path)
-    invoice_id = _invoice_id(path.stem.split("_")[-1] if "_" in path.stem else None)
+    parts = path.stem.split("_")
+    invoice_id = _invoice_id(parts[1] if len(parts) > 1 else None)
 
     def verify() -> str:
-        if validate_xml(path) and request_manual_approval(path):
-            return xml_path
-        raise ValueError("Verifica non superata")
-
-    return _run_phase(invoice_id, verify)
-
-
-@celery_app.task(name="fluxura.send_pec")
-def pec_sending_task(xml_path: str) -> str:
-    """Esegue il punto d'integrazione PEC sul documento già verificato.
-
-    Il task riceve il percorso già verificato, lo converte in ``Path`` e
-    delega l'operazione a ``send_via_pec``. Lo stub corrente controlla solo la
-    presenza del file, perciò non registra lo stato ``INVIATA``.
-    """
-    path = Path(xml_path)
-    invoice_id = _invoice_id(path.stem.split("_")[-1] if "_" in path.stem else None)
-
-    def send() -> str:
-        send_via_pec(path)
+        if not validate_xml(path):
+            raise ValueError("Validazione XSD non superata")
+        register_output_for_review(path)
         return xml_path
 
-    return _run_phase(invoice_id, send)
+    return _run_phase(invoice_id, verify)
 
 
 @celery_app.task(name="fluxura.ingest_db")
@@ -215,6 +194,22 @@ def ingest_json_task(message: dict) -> dict:
     return _run_phase(raw_invoice_id, ingest)
 
 
+@celery_app.task(name="fluxura.ingest_json_revision")
+def ingest_json_revision_task(message: dict, rejected_output_sha256: str) -> dict:
+    """Accetta una nuova versione solo se il reviewer ha rifiutato l'output corrente."""
+    raw_invoice_id = _invoice_id(message.get("invoice_id"))
+
+    def ingest_revision() -> dict:
+        payload = JsonInvoiceSource().load(message)
+        InvoiceRepository().start_output_revision(
+            payload.invoice_id,
+            rejected_output_sha256,
+        )
+        return payload.to_dict()
+
+    return _run_phase(raw_invoice_id, ingest_revision)
+
+
 def dispatch_invoice_pipeline(invoice_id: int | None = None, payload: dict | None = None):
     """Avvia la pipeline asincrona scegliendo la sorgente della fattura.
 
@@ -236,7 +231,7 @@ def dispatch_invoice_pipeline(invoice_id: int | None = None, payload: dict | Non
     il risultato del task precedente viene passato automaticamente come
     primo argomento al task successivo. L'ordine effettivo è:
 
-    ``ingest -> calcolo -> generazione XML -> verifica/approvazione -> PEC``.
+    ``ingest -> calcolo -> generazione XML -> validazione XSD/revisione pendente``.
 
     ``apply_async`` pubblica la catena sul broker Celery e restituisce
     immediatamente un ``AsyncResult``. La funzione quindi non attende la
@@ -254,5 +249,16 @@ def dispatch_invoice_pipeline(invoice_id: int | None = None, payload: dict | Non
         calculation_task.s(),
         generation_task.s(),
         verification_task.s(),
-        pec_sending_task.s(),
+    ).apply_async()
+
+
+def dispatch_invoice_revision(payload: dict, rejected_output_sha256: str):
+    """Accoda una re-elaborazione JSON associata al rifiuto dell'output precedente."""
+    if not rejected_output_sha256:
+        raise ValueError("È necessario l'hash della versione rifiutata")
+    return chain(
+        ingest_json_revision_task.s(payload, rejected_output_sha256),
+        calculation_task.s(),
+        generation_task.s(),
+        verification_task.s(),
     ).apply_async()

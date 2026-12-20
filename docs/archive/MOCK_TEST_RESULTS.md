@@ -1,4 +1,11 @@
-# Mock Test Results - Fluxura Pipeline
+# [Storico] Mock Test Results - Fluxura Pipeline
+
+> Resoconto storico di una prova del 2026-10-03, dichiaratamente in modalità
+> mock. Non è evidenza della pipeline o dei test correnti: le note sul controllo
+> XSD, sull'invio PEC e sul broker non descrivono necessariamente il codice
+> attuale. Consultare [l'architettura](../architecture.md) per lo stato
+> implementato e la [roadmap](../plans/piano_implementazione_release.md) per
+> la validazione ancora necessaria.
 
 ## Test Execution Summary
 

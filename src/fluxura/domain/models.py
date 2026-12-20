@@ -24,6 +24,14 @@ class InvoiceStatus(StrEnum):
     ERRORE = "errore"
 
 
+class OutputReviewStatus(StrEnum):
+    """Esito di revisione umana associato a una specifica versione XML."""
+
+    IN_ATTESA = "in_attesa"
+    APPROVATA = "approvata"
+    RIFIUTATA = "rifiutata"
+
+
 @dataclass(slots=True)
 class InvoiceLine:
     """Rappresenta una singola riga economica della fattura."""

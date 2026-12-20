@@ -7,8 +7,8 @@ from airflow.operators.python import PythonOperator
 
 from fluxura.services.calculation import calculate_totals
 from fluxura.services.extraction import extract_invoice
-from fluxura.services.pec_sender import send_via_pec
-from fluxura.services.verification import request_manual_approval, validate_xml
+from fluxura.services.output_review import register_output_for_review
+from fluxura.services.verification import validate_xml
 from fluxura.services.xml_generation import generate_fatturapa_xml
 
 
@@ -30,19 +30,12 @@ def _generate(**context):
 
 
 def _verify(**context):
-    """Valida/approva il file XML; in caso negativo fallisce esplicitamente il task."""
+    """Valida l'XML e lo mette in attesa della decisione via API."""
     from pathlib import Path
 
     xml_path = Path(context["ti"].xcom_pull(key="xml"))
-    if not (validate_xml(xml_path) and request_manual_approval(xml_path)):
-        raise ValueError("XML non approvato")
-
-
-def _send(**context):
-    """Invia l'XML via PEC leggendo il path prodotto dallo step precedente."""
-    from pathlib import Path
-
-    send_via_pec(Path(context["ti"].xcom_pull(key="xml")))
+    validate_xml(xml_path)
+    register_output_for_review(xml_path)
 
 
 # Definizione DAG: un'unica esecuzione su richiesta (schedule=None), senza catchup.
@@ -58,7 +51,6 @@ with DAG(
     t2 = PythonOperator(task_id="calcolo", python_callable=_calculate)
     t3 = PythonOperator(task_id="generazione", python_callable=_generate)
     t4 = PythonOperator(task_id="verifica", python_callable=_verify)
-    t5 = PythonOperator(task_id="invio_pec", python_callable=_send)
 
-    # Ordinamento rigoroso: la fase successiva parte solo se la precedente è ok.
-    t1 >> t2 >> t3 >> t4 >> t5
+    # La pipeline termina in attesa della decisione umana tramite API.
+    t1 >> t2 >> t3 >> t4

@@ -34,9 +34,9 @@ def _copy(tmp_path: Path, invoice_id: int, content: str | None = None) -> Path:
     return target
 
 
-def test_valid_xml_sets_verificata(tmp_path, fresh_repo):
+def test_valid_xml_passes_xsd_without_human_approval(tmp_path, fresh_repo):
     assert validate_xml(_copy(tmp_path, 1)) is True
-    assert fresh_repo.get_state(1)["status"] == InvoiceStatus.VERIFICATA.value
+    assert fresh_repo.get_state(1) is None
 
 
 def test_missing_required_field(tmp_path, fresh_repo):

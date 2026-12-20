@@ -30,11 +30,13 @@ che i documenti precedenti descrivevano come lavori futuri:
 - test unitari e alcuni test di persistenza, migrazione e pipeline.
 
 La base non equivale ancora a un prodotto pronto per ambienti produttivi.
-Restano, tra l'altro, l'assenza di autenticazione, API non distribuita nei
-manifesti correnti, storage XML locale al worker, assenza di una cronologia
-degli eventi, approvazione simulata e invio PEC/SDI non implementato. La
-politica monetaria tecnica esistente va inoltre confermata per il contesto
-contabile a cui il prodotto è destinato.
+Restano, tra l'altro, l'autenticazione generale degli endpoint, API non
+distribuita nei manifesti correnti, storage XML locale al worker, assenza di
+una cronologia completa dei tentativi e invio PEC/SDI non implementato. Il
+gate di revisione output via REST è stato implementato in forma iniziale;
+autorizzazioni per soggetto/fattura e deployment sicuro restano da completare.
+Le decisioni M0, inclusa la politica monetaria del perimetro, sono state
+accettate il 20 dicembre 2026; non sono una certificazione fiscale.
 
 ## Priorità
 
@@ -42,7 +44,7 @@ contabile a cui il prodotto è destinato.
 | --- | --- | --- |
 | **P0 — blocco release** | Definire il perimetro funzionale e fiscale, proteggere gli ingressi, rendere affidabili deploy, dati e output, verificare gli errori end-to-end. | Senza questi elementi non si può dichiarare la release adatta a un pilot operativo. |
 | **P1 — pilotabile** | Rendere osservabili e recuperabili le elaborazioni, migliorare operatività e supporto. | Riduce il costo operativo; una versione iniziale limitata può partire con procedure manuali documentate. |
-| **P2 — estensione** | Aggiungere integrazioni esterne, approvazione reale, personalizzazioni e scalabilità avanzata. | Dipende da requisiti e provider non ancora definiti; non deve ritardare la prima release limitata. |
+| **P2 — estensione** | Aggiungere invio PEC/SDI, personalizzazioni e scalabilità avanzata. | Dipende da requisiti e provider non ancora definiti; non deve ritardare la prima release limitata. |
 
 ### Regole di ordinamento
 
@@ -61,29 +63,25 @@ contabile a cui il prodotto è destinato.
 **Versione:** prerequisito per `0.2.0`  
 **Priorità:** P0
 
+**Stato:** decisioni di design accettate il 20 dicembre 2026; nominativi,
+verifiche professionali ed evidenze operative richiesti prima del pilot
+restano gate di rilascio, non bloccanti per l'implementazione.
+
 **Attività**
 
-- Confermare il flusso supportato per il primo rilascio: ingresso JSON e/o
-  lettura da PostgreSQL; identificare il sistema sorgente e il proprietario
-  dello schema delle tabelle sorgenti.
-- Definire i tipi di fattura, i campi obbligatori e i limiti di input da
-  supportare nella prima release.
-- Far approvare da una persona competente le regole fiscali e di
-  arrotondamento già codificate; fissare esempi di input/output attesi.
-- Decidere se la prima release consegna XML validati a un operatore oppure
-  richiede già un'approvazione umana nel prodotto. Non trattare l'hook sempre
-  positivo esistente come approvazione.
-- Definire requisiti minimi di conservazione, accesso, cancellazione e
-  gestione dei dati personali e degli XML.
-- Confermare esplicitamente che `1.0.0` non invia PEC/SDI; se l'invio è
-  requisito inderogabile, bloccare la release fino a una milestone provider
-  dedicata.
+- Implementare il pilot con ingresso JSON e ambito TD01 B2B nazionale.
+- Registrare sistema sorgente, owner, nominativi e verifiche professionali
+  mancanti nel [registro M0](Fluxura-M0-perimetro-e-criteri-fiscali.md) prima
+  dell'uso con dati reali.
+- Applicare i limiti del contratto approvato e la review interna REST descritta
+  in M1/M2.
+- Mantenere `1.0.0` senza invio PEC/SDI; un invio integrato resta una milestone
+  provider successiva.
 
 **Criteri di uscita**
 
-- Perimetro della release e non-obiettivi approvati.
-- Regole monetarie documentate con casi di esempio verificabili.
-- Responsabilità per dati sorgente, accesso agli XML e approvazione definite.
+- Decisioni di perimetro e regole monetarie accettate; evidenze professionali
+  e nominativi raccolti prima del pilot operativo.
 
 ### M1 — Calcoli e contratti affidabili
 
@@ -92,8 +90,9 @@ contabile a cui il prodotto è destinato.
 
 **Attività**
 
-- Confrontare implementazione `Decimal` e arrotondamento con le decisioni di
-  M0; correggere eventuali differenze prima di produrre documenti operativi.
+- Confrontare implementazione `Decimal` e arrotondamento con il contratto M0
+  accettato; correggere eventuali differenze prima di produrre documenti
+  operativi.
 - Verificare che input, risultato serializzato tra task e XML mantengano gli
   stessi valori e rifiutino importi fuori dai limiti concordati.
 - Formalizzare l'output della generazione: percorso/referenza del documento,
@@ -128,13 +127,21 @@ contabile a cui il prodotto è destinato.
   richiesta duplicata, errore temporaneo e task accodato.
 - Definire la gestione di retry e rielaborazione, inclusi duplicati Celery,
   aggiornamenti tardivi e conservazione della diagnosi precedente.
-- Decidere se lo stato corrente esistente sia sufficiente per il pilot o se
-  sia necessaria una tabella eventi. Non presentare lo stato corrente come
-  cronologia di audit.
+- Completare il gate di revisione: output autenticato, hash/versione
+  obbligatorio, identità reviewer derivata dal token, data e motivazione per
+  rifiuto. Il gate iniziale è implementato; integrare autorizzazione per
+  soggetto/fattura e gestione utenti nel modello di sicurezza generale.
+- Consentire la creazione autenticata di una revisione solo dopo il rifiuto
+  dell'hash corrente; rigenerare e sottoporre l'output corretto a una nuova
+  decisione.
+- Stabilire se la tabella delle decisioni per versione sia sufficiente o se
+  serva anche una cronologia completa degli eventi di pipeline.
 
 **Criteri di uscita**
 
 - Richieste non autorizzate respinte e accesso ai dati verificato con test.
+- `VERIFICATA` assegnato solo dopo una decisione approvata sulla versione
+  corrente; rifiuto motivato persistito e non interpretato come verifica.
 - Retry del client non generano documenti o elaborazioni duplicate non volute.
 - Un operatore o client può determinare stato e disponibilità del risultato
   senza accedere a Flower o ai log del worker.
@@ -209,6 +216,8 @@ contabile a cui il prodotto è destinato.
 - Ingestione da almeno una sorgente supportata e documentata.
 - Calcolo con regole approvate e verificabili.
 - Generazione XML FatturaPA e validazione XSD.
+- Revisione interna autenticata: solo una decisione approvata sulla versione
+  corrente porta allo stato `VERIFICATA`.
 - Stato persistente, endpoint protetti, risultato recuperabile e storage
   durevole.
 - Installazione, migrazione, configurazione, backup e procedure operative
@@ -231,7 +240,6 @@ contabile a cui il prodotto è destinato.
 **Dichiarazioni escluse da `1.0.0`**
 
 - Invio completato o stato `inviata` senza ricevuta verificabile del provider.
-- Approvazione umana effettiva se il prodotto la implementa solo come hook.
 - Certificazione di conformità fiscale o garanzia di idoneità per ogni
   regime/cliente senza validazione funzionale e normativa dedicata.
 
@@ -247,9 +255,6 @@ impegno automatico della `1.1.0`.
   credenziali, gestire invio idempotente, ricevute, esiti asincroni, retry e
   riconciliazione. Impostare `inviata` solo sulla base di una conferma
   autorevole e conservare i riferimenti di trasmissione.
-- **Approvazione umana:** introdurre stati e transizioni espliciti, identità
-  dell'approvatore, autorizzazioni e registrazione dell'esito. Non riusare
-  l'hook sempre positivo.
 - **Audit degli eventi:** aggiungere cronologia immutabile delle transizioni,
   tentativi e risultati se richiesta da requisiti operativi o di audit.
 - **Strategie di prezzo/quantità:** solo dopo avere definito i casi d'uso,
@@ -263,9 +268,11 @@ impegno automatico della `1.1.0`.
 
 ### P0 — prima della `1.0.0`
 
-1. Approvare il perimetro, i requisiti contabili e i casi di accettazione.
+1. Attuare il perimetro M0 accettato e raccogliere le evidenze professionali e
+   operative ancora necessarie prima del pilot.
 2. Confermare i risultati monetari e la corrispondenza tra XML e calcolo.
-3. Proteggere API e documenti, aggiungendo consultazione stato/risultato.
+3. Completare la protezione generale API/documenti e consultazione
+   stato/risultato; le route di review hanno già token Bearer.
 4. Rendere espliciti idempotenza, retry e rielaborazione.
 5. Aggiungere API al deployment e rendere durevoli database e XML.
 6. Automatizzare il rilascio delle migrazioni senza race tra worker.
@@ -297,7 +304,7 @@ impegno automatico della `1.1.0`.
 | Autenticazione e modello utenti | Responsabile prodotto/ambiente di deploy | Blocca l'esposizione dell'API in ambienti condivisi. |
 | Storage e retention degli XML | Requisiti di sicurezza, privacy e operazioni | Blocca il pilot con documenti reali. |
 | PEC/SDI e ricevute | Provider, credenziali e requisiti legali/funzionali | Escluso dalla `1.0.0`; necessario per dichiarare l'invio. |
-| Approvazione effettiva | Processo e ruoli aziendali | Non può essere sostituita dall'hook simulato. |
+| Identità e autorizzazione reviewer in produzione | Provisioning dei token e assegnazione dei ruoli | Il gate REST esiste; completare provisioning, autorizzazione e controlli pre-pilot. |
 
 ## Gestione delle versioni
 
@@ -329,10 +336,8 @@ impegno automatico della `1.1.0`.
 
 ## Documenti di riferimento
 
-- [`architecture.md`](architecture.md): architettura e comportamento
+- [Indice documentazione](../README.md): stato corrente e punto di ripartenza.
+- [`architecture.md`](../architecture.md): architettura e comportamento
   implementato.
-- [`design_primo_traguardo.md`](design_primo_traguardo.md): requisiti e
-  decisioni del primo traguardo tecnico, da leggere come documento storico
-  insieme allo stato aggiornato dell'architettura.
-- [`modifiche_alta_priorita.md`](modifiche_alta_priorita.md): interventi
-  tecnici già realizzati su calcoli e persistenza.
+- [Perimetro M0 e criteri fiscali](Fluxura-M0-perimetro-e-criteri-fiscali.md):
+  decisioni accettate e gate operativi ancora da soddisfare prima del pilot.

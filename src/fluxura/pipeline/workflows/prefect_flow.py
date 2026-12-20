@@ -7,8 +7,8 @@ from prefect import flow, task
 
 from fluxura.services.calculation import calculate_totals
 from fluxura.services.extraction import extract_invoice
-from fluxura.services.pec_sender import send_via_pec
-from fluxura.services.verification import request_manual_approval, validate_xml
+from fluxura.services.output_review import register_output_for_review
+from fluxura.services.verification import validate_xml
 from fluxura.services.xml_generation import generate_fatturapa_xml
 
 
@@ -32,22 +32,16 @@ def generazione(data):
 
 @task
 def verifica(xml_path):
-    """Combina controlli automatici e approvazione umana prima dell'invio."""
-    return validate_xml(xml_path) and request_manual_approval(xml_path)
-
-
-@task
-def invio_pec(xml_path):
-    """Inoltra il file XML tramite canale PEC."""
-    send_via_pec(xml_path)
+    """Valida l'XML e lo mette in attesa della decisione via API."""
+    if validate_xml(xml_path):
+        return register_output_for_review(xml_path)
+    raise ValueError("Validazione XSD non superata")
 
 
 @flow(name="pipeline-fatturapa")
 def pipeline_fattura(invoice_id: int):
-    """Definisce la dipendenza sequenziale tra tutti i task Prefect."""
+    """Esegue le fasi tecniche e lascia la revisione all'operatore via API."""
     payload = estrazione(invoice_id)
     data = calcolo(payload)
     xml_path = generazione(data)
-    approved = verifica(xml_path)
-    if approved:
-        invio_pec(xml_path)
+    verifica(xml_path)

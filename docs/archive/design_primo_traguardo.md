@@ -1,4 +1,9 @@
-# Design del primo traguardo
+# [Storico] Design del primo traguardo
+
+> Documento conservato come contesto storico. Descrive una proposta precedente
+> alla realizzazione dei calcoli decimali e della persistenza. Per stato e
+> comportamento correnti, consultare [l'architettura](../architecture.md);
+> per il lavoro futuro, consultare la [roadmap](../plans/piano_implementazione_release.md).
 
 ## Obiettivo
 
@@ -18,21 +23,21 @@ il mittente attuale è uno stub.
 
 ## Situazione di partenza
 
-- [models.py](../src/fluxura/domain/models.py) rappresenta gli importi come
+- [models.py](../../src/fluxura/domain/models.py) rappresenta gli importi come
   `float`.
-- [schemas.py](../src/fluxura/ingestion/schemas.py) accetta importi e aliquote
+- [schemas.py](../../src/fluxura/ingestion/schemas.py) accetta importi e aliquote
   come `float`.
-- [calculation.py](../src/fluxura/services/calculation.py) accumula gli
+- [calculation.py](../../src/fluxura/services/calculation.py) accumula gli
   importi in virgola mobile e arrotonda i totali.
-- [xml_generation.py](../src/fluxura/services/xml_generation.py) usa `Decimal`
+- [xml_generation.py](../../src/fluxura/services/xml_generation.py) usa `Decimal`
   e arrotonda gli importi delle righe, quindi applica regole diverse dal
   servizio di calcolo.
-- [repository.py](../src/fluxura/infrastructure/repository.py) conserva lo
+- [repository.py](../../src/fluxura/infrastructure/repository.py) conserva lo
   stato in memoria e fornisce un payload dimostrativo in caso di fattura
   assente.
-- [db.py](../src/fluxura/infrastructure/db.py) configura SQLAlchemy, ma non è
+- [db.py](../../src/fluxura/infrastructure/db.py) configura SQLAlchemy, ma non è
   ancora usato per la persistenza dello stato.
-- [tasks.py](../src/fluxura/pipeline/tasks.py) aggiorna lo stato attraverso
+- [tasks.py](../../src/fluxura/pipeline/tasks.py) aggiorna lo stato attraverso
   repository in memoria distinti.
 
 ## Architettura proposta
